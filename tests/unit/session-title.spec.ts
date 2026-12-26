@@ -4,7 +4,7 @@
  * own producer kind, so the inbound manager renames explicitly.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { inboundSessionTitle, nameInboundSession } from '../../src/servers/inbound-manager.ts'
+import { inboundSessionTitle, nameInboundSession, resolveInboundCwd } from '../../src/servers/inbound-manager.ts'
 
 function hostWith(services: Record<string, unknown>) {
   return {
@@ -22,7 +22,7 @@ describe('inbound session title', () => {
     expect(title.startsWith('投递测试 · 只处理 明阳电路')).toBe(true)
     expect(title.endsWith('…')).toBe(true)
     expect(Buffer.byteLength(title, 'utf8')).toBeLessThanOrEqual(80)
-    expect(inboundSessionTitle('投递测试', '   \n\t ')).toBe('投递测试 · A2A 任务')
+    expect(inboundSessionTitle('投递测试', '   \n\t ')).toBe('投递测试 · A2A Task')
   })
 
   it('renames the freshly opened live session', () => {
@@ -64,5 +64,18 @@ describe('inbound session title', () => {
     expect(() => nameInboundSession(host, { id: 'srv', name: '投递测试' }, {
       sessionId: 'a2a-srv-ctx', firstPrompt: '任务', session: { id: 'ses_4' },
     })).not.toThrow()
+  })
+})
+
+describe('resolveInboundCwd', () => {
+  it('prefers a usable per-instance directory over the deployment default', () => {
+    expect(resolveInboundCwd('/tmp', '/var/fallback')).toBe('/tmp')
+  })
+
+  it('falls back when cwd is absent, blank, relative, or missing', () => {
+    expect(resolveInboundCwd(undefined, '/var/fallback')).toBe('/var/fallback')
+    expect(resolveInboundCwd('   ', '/var/fallback')).toBe('/var/fallback')
+    expect(resolveInboundCwd('relative/path', '/var/fallback')).toBe('/var/fallback')
+    expect(resolveInboundCwd('/definitely/not/a/real/dir', '/var/fallback')).toBe('/var/fallback')
   })
 })

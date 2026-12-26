@@ -225,8 +225,8 @@ export class ContextSessionPool {
 
   private async openHandleUncached(contextId: string): Promise<AgentHandle> {
     const sessionId = ContextSessionPool.sessionIdFor(contextId, this.opts.sessionNamespace)
-    // 宿主 UI 可能已经把会话恢复成 live agent：直接借用，别再 create/resume
-    // （否则会撞上 "already owned by an active write handle"）。
+    // Host UI may have already resumed the session as a live agent: borrow it directly, do not create/resume
+    // (otherwise you will hit "already owned by an active write handle").
     const live = this.agents.get?.(sessionId)
     if (live !== undefined) return { agent: live, dispose: async () => {} }
     const agentOptions = this.opts.resolveAgentOptions?.()

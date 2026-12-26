@@ -72,6 +72,8 @@ export interface InboundServerRecord {
   readonly endpointPath: string
   /** Agent preset id composing inbound sessions; absent falls back to the deployment default. */
   readonly preset?: string
+  /** Per-instance session working directory (workspace); absent falls back to the deployment default. */
+  readonly cwd?: string
   readonly authTokenEnv?: string
   /** Fallback bearer token when the host has no credentials service (local domain storage). */
   readonly authToken?: string

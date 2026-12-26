@@ -209,6 +209,7 @@ function makeFacade(host: FacadeHost): A2AServiceImpl {
       endpointPath: live.endpointPath,
       // Effective preset: the record's, else the deployment default.
       ...(live.preset !== undefined ? { preset: live.preset } : {}),
+      ...(r.cwd !== undefined ? { cwd: r.cwd } : {}),
       ...(r.authTokenEnv !== undefined ? { authTokenEnv: r.authTokenEnv } : {}),
       cardPath: live.cardPath,
       ...(live.card.supportedInterfaces?.[0]?.url !== undefined ? { cardUrl: live.card.supportedInterfaces[0].url } : {}),
@@ -294,6 +295,7 @@ function makeFacade(host: FacadeHost): A2AServiceImpl {
         version: input.version,
         ...(input.endpointPath !== undefined ? { endpointPath: input.endpointPath } : {}),
         ...(input.preset !== undefined ? { preset: input.preset } : {}),
+        ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
         ...(input.authTokenEnv !== undefined ? { authTokenEnv: input.authTokenEnv } : {}),
         ...(input.trace !== undefined ? { trace: input.trace } : {}),
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
@@ -312,7 +314,7 @@ function makeFacade(host: FacadeHost): A2AServiceImpl {
       audit('inbound.enable', result.message, id)
       return result
     },
-    async updateInboundServer(id: string, patch: { name?: string; description?: string; version?: string; endpointPath?: string; preset?: string; authTokenEnv?: string; trace?: boolean }): Promise<OpResult> {
+    async updateInboundServer(id: string, patch: { name?: string; description?: string; version?: string; endpointPath?: string; preset?: string; cwd?: string; authTokenEnv?: string; trace?: boolean }): Promise<OpResult> {
       const result = await host.inboundManager.update(id, patch)
       audit('inbound.update', result.message, id)
       return result

@@ -33,6 +33,8 @@ import type { A2aMetrics } from '../server/metrics.ts'
 import type { AgentSkill } from '../protocol.ts'
 import type { GateInput, GateResult } from '../server/a2a-server.ts'
 import type { InboundTaskDecision } from '../events.ts'
+import { existsSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 
 /** Web-server slice the manager registers instance routes on. */
 export interface WebServerLike {
@@ -112,6 +114,8 @@ export interface InboundCreateInput {
   readonly endpointPath?: string
   /** Preset id; absent = the deployment default preset. */
   readonly preset?: string
+  /** Session working directory (workspace) for this instance; absent = the deployment default. */
+  readonly cwd?: string
   readonly authTokenEnv?: string
   /** Allow the optional trace extension on this instance (default from config). */
   readonly trace?: boolean
@@ -211,7 +215,7 @@ export function inboundSessionTitle(serverName: string, firstPrompt: string): st
     .replace(/\s+/g, ' ')
     .trim()
   const words = cleaned.split(' ').filter(Boolean).slice(0, 8).join(' ')
-  const snippet = [...(words || 'A2A 任务')].slice(0, 48).join('').trim() || 'A2A 任务'
+  const snippet = [...(words || 'A2A Task')].slice(0, 48).join('').trim() || 'A2A Task'
   const prefix = String(serverName ?? '')
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -229,7 +233,7 @@ export function inboundSessionTitle(serverName: string, firstPrompt: string): st
   // ellipsis is not cut off by the host's own UTF-8 truncation.
   const limit = 80
   if (Buffer.byteLength(full, 'utf8') <= limit) return full
-  return (truncate(full, limit - 3).trimEnd() + '…') || 'A2A 任务'
+  return (truncate(full, limit - 3).trimEnd() + '…') || 'A2A Task'
 }
 
 /**
@@ -268,6 +272,13 @@ export function nameInboundSession(
 }
 
 /** Assemble one live instance (skills and auth token already resolved). */
+/** Resolve an instance's session cwd: a usable absolute directory wins, otherwise the deployment default. */
+export function resolveInboundCwd(cwd: string | undefined, fallback: string): string {
+  const trimmed = cwd?.trim()
+  if (trimmed !== undefined && trimmed.length > 0 && isAbsolute(trimmed) && existsSync(trimmed)) return trimmed
+  return fallback
+}
+
 function assemble(record: InboundServerRecord, skills: readonly AgentSkill[], authToken: string | undefined, host: InboundManagerHost): LiveInboundServer {
   const endpointPath = record.endpointPath
   const cardPath = `${endpointPath.replace(/\/$/, '')}/agent-card.json`
@@ -294,7 +305,7 @@ function assemble(record: InboundServerRecord, skills: readonly AgentSkill[], au
   const sessions = new ContextSessionRegistry()
   const sessionPool = host.agents
     ? new ContextSessionPool(host.agents, {
-      cwd: host.sessionCwd,
+      cwd: resolveInboundCwd(record.cwd, host.sessionCwd),
       sessionNamespace: record.id,
       ...(host.agentPresets !== undefined ? { agentPresets: host.agentPresets } : {}),
       ...(preset !== undefined ? { presetId: () => preset } : {}),
@@ -495,6 +506,7 @@ export class InboundServerManager {
       version: input.version,
       endpointPath: input.endpointPath ?? `/a2a/${id}`,
       ...(preset !== undefined ? { preset } : {}),
+      ...(input.cwd !== undefined && input.cwd.trim() ? { cwd: input.cwd.trim() } : {}),
       ...(input.authTokenEnv !== undefined ? { authTokenEnv: input.authTokenEnv } : {}),
       ...(input.trace !== undefined ? { trace: input.trace } : {}),
       enabled: input.enabled ?? true,
@@ -519,17 +531,21 @@ export class InboundServerManager {
   }
 
   /** Persist, rebuild (re-deriving skills), and apply a patch onto a live instance. */
-  async update(id: string, patch: Partial<Pick<InboundServerRecord, 'name' | 'description' | 'version' | 'endpointPath' | 'preset' | 'authTokenEnv' | 'trace'>>): Promise<OpResult> {
+  async update(id: string, patch: Partial<Pick<InboundServerRecord, 'name' | 'description' | 'version' | 'endpointPath' | 'preset' | 'cwd' | 'authTokenEnv' | 'trace'>>): Promise<OpResult> {
     const live = this.live.get(id)
     const stored = this.store.get(id)
     if (live === undefined || stored === undefined) return { ok: false, message: `inbound server ${id} not found` }
+    const { cwd: _storedCwd, ...storedWithoutCwd } = stored
     const next: InboundServerRecord = {
-      ...stored,
+      ...storedWithoutCwd,
       name: patch.name ?? stored.name,
       description: patch.description ?? stored.description,
       version: patch.version ?? stored.version,
       endpointPath: patch.endpointPath ?? stored.endpointPath,
       ...(patch.preset !== undefined ? { preset: patch.preset } : {}),
+      ...(patch.cwd !== undefined
+        ? (patch.cwd.trim() ? { cwd: patch.cwd.trim() } : {})
+        : (stored.cwd !== undefined ? { cwd: stored.cwd } : {})),
       ...(patch.authTokenEnv !== undefined ? { authTokenEnv: patch.authTokenEnv } : {}),
       ...(patch.trace !== undefined ? { trace: patch.trace } : {}),
       enabled: stored.enabled,

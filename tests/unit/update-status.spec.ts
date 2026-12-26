@@ -25,26 +25,26 @@ function info(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
 
 describe('updateStatusText', () => {
   it('shows progress before the first answer', () => {
-    expect(updateStatusText(undefined, undefined)).toBe('正在检查更新…')
+    expect(updateStatusText(undefined, undefined)).toBe('Checking for updates…')
   })
 
   it('prioritizes a request failure over a previous answer', () => {
-    expect(updateStatusText(info(), 'network down')).toBe('检查更新失败：network down')
+    expect(updateStatusText(info(), 'network down')).toBe('Update check failed: network down')
   })
 
   it('reports an available update', () => {
-    expect(updateStatusText(info({ latest: '0.5.1', hasUpdate: true }), undefined)).toBe('有新版本 v0.5.1')
+    expect(updateStatusText(info({ latest: '0.5.1', hasUpdate: true }), undefined)).toBe('New version v0.5.1 available')
   })
 
   it('never renders a failed lookup as up to date', () => {
     const text = updateStatusText(info({ ok: false, latest: null, error: 'offline' }), undefined)
-    expect(text).toContain('暂时查不到')
-    expect(text).not.toContain('已是最新')
+    expect(text).toContain('Cannot fetch the latest version right now')
+    expect(text).not.toContain('Up to date')
   })
 
   it('distinguishes a local build ahead of the published version', () => {
-    expect(updateStatusText(info({ latest: '0.4.0', ahead: true }), undefined)).toContain('比已发布版本新')
-    expect(updateStatusText(info(), undefined)).toBe('已是最新版（v0.5.0）')
+    expect(updateStatusText(info({ latest: '0.4.0', ahead: true }), undefined)).toContain('newer than the published one')
+    expect(updateStatusText(info(), undefined)).toBe('Up to date (v0.5.0)')
   })
 })
 

@@ -40,6 +40,8 @@ export interface InboundServerView {
   readonly version: string
   readonly endpointPath: string
   readonly preset?: string
+  /** Per-instance session working directory (workspace); absent = deployment default. */
+  readonly cwd?: string
   readonly authTokenEnv?: string
   readonly cardPath: string
   readonly cardUrl?: string
@@ -75,6 +77,8 @@ export interface InboundCreateInput {
   readonly endpointPath?: string
   /** Preset id; absent = the deployment default. Skills derive from it. */
   readonly preset?: string
+  /** Session working directory (workspace) for this instance; absent = deployment default. */
+  readonly cwd?: string
   readonly authTokenEnv?: string
   /** Allow the optional trace extension on this instance. */
   readonly trace?: boolean
@@ -127,7 +131,7 @@ export interface A2AServiceImpl {
   createInboundServer(input: InboundCreateInput): Promise<OpResult>
   removeInboundServer(id: string): Promise<OpResult>
   setInboundServerEnabled(id: string, enabled: boolean): Promise<OpResult>
-  updateInboundServer(id: string, patch: { name?: string; description?: string; version?: string; endpointPath?: string; preset?: string; authTokenEnv?: string; trace?: boolean }): Promise<OpResult>
+  updateInboundServer(id: string, patch: { name?: string; description?: string; version?: string; endpointPath?: string; preset?: string; cwd?: string; authTokenEnv?: string; trace?: boolean }): Promise<OpResult>
   /** Set (or clear, when token is undefined) an inbound instance's bearer token. */
   setInboundAuth(id: string, token: string | undefined): Promise<OpResult>
   /** Read an inbound instance's current AgentCard (dashboard viewer). */

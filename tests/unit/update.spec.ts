@@ -137,6 +137,6 @@ describe('createUpdateChecker', () => {
     const info = await checker.check()
     expect(info.ok).toBe(false)
     expect(info.current).toBe('')
-    expect(info.error).toMatch(/读不到插件版本/)
+    expect(info.error).toMatch(/Cannot read plugin version/)
   })
 })
