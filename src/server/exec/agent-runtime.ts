@@ -119,6 +119,16 @@ export interface AgentPresetsLike {
   standingKeyFor?(id?: string): Promise<unknown>
 }
 
+export interface WorkspaceLike {
+  attachSession(sessionId: string): Promise<void>
+}
+
+/** Structural slice of `ctx.workspaceRegistry` used to attach sessions to their workspace. */
+export interface WorkspaceRegistryLike {
+  resolveByPath(path: string): Promise<WorkspaceLike | undefined>
+  create(path: string, title?: string): Promise<WorkspaceLike>
+}
+
 /** One skill-catalogue row as `ctx.skills.list()` returns it. */
 export interface SkillRowLike {
   readonly name: string
@@ -154,6 +164,10 @@ export interface AgentRuntimeOptions {
   readonly presetId?: () => string | undefined
   /** Attachment store used to turn A2A raw file/image parts into durable references. */
   readonly attachments?: AttachmentsLike
+  /** Workspace registry; when present, new sessions are attached to the workspace owning `cwd`. */
+  readonly workspaceRegistry?: WorkspaceRegistryLike
+  /** Diagnostic sink for best-effort workspace-attach failures (session creation itself already succeeded). */
+  readonly onWorkspaceAttachError?: (err: unknown) => void
   /** Stable namespace mixed into the derived session id (inbound server id). */
   readonly sessionNamespace?: string
   /** Once-per-context hook after the first prompt lands (cosmetic naming). */
@@ -250,13 +264,29 @@ export class ContextSessionPool {
       ...withModel,
       ...(setup ? { setup } : {}),
     }
+    let handle: AgentHandle
     try {
-      return await this.agents.create(createOptions)
+      handle = await this.agents.create(createOptions)
     } catch (err) {
       if (/already (has|owns|exists)|persisted/i.test((err as Error).message)) {
-        return await this.agents.resume({ resumeSessionId: sessionId, ...withModel, ...(setup ? { setup } : {}) })
+        handle = await this.agents.resume({ resumeSessionId: sessionId, ...withModel, ...(setup ? { setup } : {}) })
+      } else {
+        throw err
       }
-      throw err
+    }
+    await this.attachWorkspace(sessionId)
+    return handle
+  }
+
+  /** Best-effort workspace attach: a failure here must never fail an already-created session. */
+  private async attachWorkspace(sessionId: string): Promise<void> {
+    const registry = this.opts.workspaceRegistry
+    if (registry === undefined) return
+    try {
+      const workspace = (await registry.resolveByPath(this.opts.cwd)) ?? (await registry.create(this.opts.cwd))
+      await workspace.attachSession(sessionId)
+    } catch (err) {
+      this.opts.onWorkspaceAttachError?.(err)
     }
   }
 

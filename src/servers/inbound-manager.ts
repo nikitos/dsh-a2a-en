@@ -22,7 +22,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { buildCard } from '../server/card.ts'
 import { A2AServer } from '../server/a2a-server.ts'
 import { A2aRoutes } from '../server/routes.ts'
-import { ContextSessionPool, probeService, type AgentPresetsLike, type AgentRegistryLike, type AttachmentsLike, type CredentialsLike, type SkillsLike } from '../server/exec/agent-runtime.ts'
+import { ContextSessionPool, probeService, type AgentPresetsLike, type AgentRegistryLike, type AttachmentsLike, type CredentialsLike, type SkillsLike, type WorkspaceRegistryLike } from '../server/exec/agent-runtime.ts'
 import { createSessionExecutor } from '../server/exec/session.ts'
 import { createSubagentExecutor, type SubagentsLike } from '../server/exec/subagent.ts'
 import { ExecutorSet } from '../server/executor.ts'
@@ -302,6 +302,7 @@ function assemble(record: InboundServerRecord, skills: readonly AgentSkill[], au
   // One preset-bound session pool per instance. The instance id is part of the
   // derived session id so two instances cannot share a DSH session just
   // because a client reused the same contextId.
+  const workspaceRegistry = probeService(host.ctx, 'workspaceRegistry', 'resolveByPath') as WorkspaceRegistryLike | undefined
   const sessions = new ContextSessionRegistry()
   const sessionPool = host.agents
     ? new ContextSessionPool(host.agents, {
@@ -319,6 +320,12 @@ function assemble(record: InboundServerRecord, skills: readonly AgentSkill[], au
       // namespaces the binding by inbound instance. The write is memory-first
       // (write-chain visible); a durability failure must not fail the task
       // that just opened the session — log and continue.
+      ...(workspaceRegistry !== undefined
+        ? {
+            workspaceRegistry,
+            onWorkspaceAttachError: (err: unknown) => host.logger.error(`[a2a:${record.id}] workspace attach failed: ${String(err)}`),
+          }
+        : {}),
       onSessionOpened: (info) => {
         nameInboundSession(host, record, info)
         return tasks.setContextSession(info.contextId, info.sessionId)
