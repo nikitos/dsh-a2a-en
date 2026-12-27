@@ -34,7 +34,8 @@ import type { AgentSkill } from '../protocol.ts'
 import type { GateInput, GateResult } from '../server/a2a-server.ts'
 import type { InboundTaskDecision } from '../events.ts'
 import { existsSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
+import { readWorkspaceManifest, workspaceInstanceId } from './manifest.ts'
 
 /** Web-server slice the manager registers instance routes on. */
 export interface WebServerLike {
@@ -57,6 +58,8 @@ export interface InboundManagerHost {
   readonly credentials?: CredentialsLike
   readonly subagents?: SubagentsLike
   readonly attachments?: AttachmentsLike
+  /** Workspace registry (list only); when present, workspaces with a manifest are synced into inbound instances. */
+  readonly workspaceRegistry?: WorkspaceListLike
   readonly metrics?: A2aMetrics
   readonly sessionCwd: string
   readonly defaultBaseUrl: string
@@ -180,6 +183,30 @@ export async function derivePresetSkills(
 /** The managed env-var name backing one inbound instance's auth token. */
 export function inboundAuthEnv(id: string): string {
   return `A2A_INBOUND_${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`
+}
+
+/** Structural slice of `ctx.workspaceRegistry` used for manifest sync. */
+export interface WorkspaceListLike {
+  list(): readonly { readonly id: string; readonly path: string; readonly title: string }[]
+}
+
+/** Skills for one instance: a manifest's explicit list wins, otherwise preset-derived. */
+async function skillsForRecord(host: InboundManagerHost, record: InboundServerRecord): Promise<readonly AgentSkill[]> {
+  if (record.cwd !== undefined) {
+    try {
+      const manifest = await readWorkspaceManifest(record.cwd)
+      if (manifest?.skills !== undefined && manifest.skills.length > 0) {
+        return manifest.skills.map((skill) => ({
+          id: skill.id,
+          name: skill.name,
+          ...(skill.description !== undefined ? { description: skill.description } : {}),
+        }))
+      }
+    } catch {
+      // Invalid manifest: fall through to preset-derived skills; syncWorkspaces reports the error.
+    }
+  }
+  return derivePresetSkills(host.agentPresets, host.skills, record.preset ?? host.defaultPresetId)
 }
 
 /**
@@ -481,7 +508,7 @@ export class InboundServerManager {
   async boot(): Promise<void> {
     for (const record of this.store.list()) {
       try {
-        const skills = await derivePresetSkills(this.host.agentPresets, this.host.skills, record.preset ?? this.host.defaultPresetId)
+        const skills = await skillsForRecord(this.host, record)
         const token = await inboundToken(this.host, record)
         const live = assemble(record, skills, token, this.host)
         this.live.set(record.id, live)
@@ -490,6 +517,11 @@ export class InboundServerManager {
       } catch (err) {
         this.host.logger.error(`[a2a:${record.id}] failed to assemble: ${String((err as Error).message)}`)
       }
+    }
+    try {
+      await this.syncWorkspaces()
+    } catch (err) {
+      this.host.logger.error(`[a2a] workspace sync failed: ${String((err as Error).message)}`)
     }
   }
 
@@ -519,7 +551,7 @@ export class InboundServerManager {
       enabled: input.enabled ?? true,
     }
     try {
-      const skills = await derivePresetSkills(this.host.agentPresets, this.host.skills, preset)
+      const skills = await skillsForRecord(this.host, record)
       const token = await inboundToken(this.host, record)
       const live = assemble(record, skills, token, this.host)
       await this.store.save(record)
@@ -559,7 +591,7 @@ export class InboundServerManager {
     }
     try {
       await this.store.save(next)
-      const skills = await derivePresetSkills(this.host.agentPresets, this.host.skills, next.preset ?? this.host.defaultPresetId)
+      const skills = await skillsForRecord(this.host, next)
       const token = await inboundToken(this.host, next)
       const replaced = assemble(next, skills, token, this.host)
       // Preserve the route registration state while swapping runtime halves.
@@ -589,7 +621,7 @@ export class InboundServerManager {
         if (credentials !== undefined) await credentials.unset(envName)
         const { authTokenEnv: _dropped, authToken: _fallback, ...rest } = stored
         await this.store.save(rest)
-        const skills = await derivePresetSkills(this.host.agentPresets, this.host.skills, rest.preset ?? this.host.defaultPresetId)
+        const skills = await skillsForRecord(this.host, rest)
         const replaced = assemble(rest, skills, undefined, this.host)
         live.dispose()
         this.live.set(id, replaced)
@@ -600,7 +632,7 @@ export class InboundServerManager {
         await credentials.set(envName, token)
         const next: InboundServerRecord = { ...stored, authTokenEnv: envName }
         await this.store.save(next)
-        const skills = await derivePresetSkills(this.host.agentPresets, this.host.skills, next.preset ?? this.host.defaultPresetId)
+        const skills = await skillsForRecord(this.host, next)
         const replaced = assemble(next, skills, token, this.host)
         const wasEnabled = live.routes.active
         live.dispose()
@@ -612,7 +644,7 @@ export class InboundServerManager {
       // local domain record so the forced-Bearer endpoint can still be published.
       const next: InboundServerRecord = { ...stored, authTokenEnv: envName, authToken: token }
       await this.store.save(next)
-      const skills = await derivePresetSkills(this.host.agentPresets, this.host.skills, next.preset ?? this.host.defaultPresetId)
+      const skills = await skillsForRecord(this.host, next)
       const replaced = assemble(next, skills, token, this.host)
       const wasEnabled = live.routes.active
       live.dispose()
@@ -649,6 +681,143 @@ export class InboundServerManager {
     this.live.delete(id)
     await this.store.remove(id)
     return { ok: true, message: `inbound server ${id} removed` }
+  }
+
+  /** Persist + rebuild a live instance from a record, preserving route state. */
+  private async rebuild(record: InboundServerRecord): Promise<void> {
+    const live = this.live.get(record.id)
+    const skills = await skillsForRecord(this.host, record)
+    const token = await inboundToken(this.host, record)
+    const replaced = assemble(record, skills, token, this.host)
+    const wasEnabled = live?.routes.active ?? record.enabled
+    live?.dispose()
+    this.live.set(record.id, replaced)
+    if ((wasEnabled || record.enabled) && token !== undefined) replaced.routes.enable()
+    else if (record.enabled && token === undefined) this.host.logger.warn(`[a2a:${record.id}] bearer token missing; routes stay unpublished`)
+  }
+
+  private async persistAndRebuild(record: InboundServerRecord): Promise<void> {
+    await this.store.save(record)
+    await this.rebuild(record)
+  }
+
+  /**
+   * Sync workspaces with `.dsh/a2a.yml` manifests. Manifest fields override
+   * the stored instance; a manifest without an instance creates one with a
+   * deterministic id; `enabled: false` disables the instance. Workspaces
+   * without a manifest are left untouched (GUI-selected instances persist).
+   * Best-effort: one bad manifest never blocks the rest.
+   */
+  async syncWorkspaces(): Promise<void> {
+    const registry = this.host.workspaceRegistry
+    if (registry === undefined) return
+    let workspaces: readonly { readonly id: string; readonly path: string; readonly title: string }[]
+    try {
+      workspaces = registry.list()
+    } catch (err) {
+      this.host.logger.error(`[a2a] workspace list failed: ${String((err as Error).message)}`)
+      return
+    }
+    for (const workspace of workspaces) {
+      try {
+        await this.syncWorkspace(workspace)
+      } catch (err) {
+        this.host.logger.error(`[a2a] workspace sync failed for ${workspace.path}: ${String((err as Error).message)}`)
+      }
+    }
+  }
+
+  private async syncWorkspace(workspace: { readonly id: string; readonly path: string; readonly title: string }): Promise<void> {
+    const manifest = await readWorkspaceManifest(workspace.path)
+    if (manifest === undefined) return
+    const existing = this.store.list().find((record) => record.cwd === workspace.path)
+    if (existing === undefined) {
+      const id = workspaceInstanceId(workspace.path)
+      const record: InboundServerRecord = {
+        id,
+        name: manifest.name ?? workspace.title,
+        description: manifest.description ?? '',
+        version: manifest.version ?? '1.0.0',
+        endpointPath: manifest.endpointPath ?? `/a2a/${id}`,
+        ...(manifest.preset !== undefined ? { preset: manifest.preset } : {}),
+        cwd: workspace.path,
+        ...(manifest.authTokenEnv !== undefined ? { authTokenEnv: manifest.authTokenEnv } : {}),
+        ...(manifest.trace !== undefined ? { trace: manifest.trace } : {}),
+        enabled: manifest.enabled ?? true,
+      }
+      if (this.live.has(id)) return
+      const skills = await skillsForRecord(this.host, record)
+      const token = await inboundToken(this.host, record)
+      const live = assemble(record, skills, token, this.host)
+      await this.store.save(record)
+      this.live.set(id, live)
+      if (record.enabled && token !== undefined) live.routes.enable()
+      else if (record.enabled) this.host.logger.warn(`[a2a:${id}] bearer token missing; routes stay unpublished`)
+      return
+    }
+    const next: InboundServerRecord = { ...existing }
+    let changed = false
+    const apply = <K extends keyof InboundServerRecord>(key: K, value: InboundServerRecord[K] | undefined): void => {
+      if (value !== undefined && existing[key] !== value) { (next as unknown as Record<string, unknown>)[key] = value; changed = true }
+    }
+    apply('name', manifest.name)
+    apply('description', manifest.description)
+    apply('version', manifest.version)
+    apply('preset', manifest.preset)
+    apply('authTokenEnv', manifest.authTokenEnv)
+    apply('trace', manifest.trace)
+    apply('endpointPath', manifest.endpointPath)
+    if (manifest.enabled !== undefined && existing.enabled !== manifest.enabled) changed = true
+    if (!changed) return
+    await this.persistAndRebuild(manifest.enabled !== undefined ? { ...next, enabled: manifest.enabled } : next)
+  }
+
+  /** Publish a workspace (GUI selection): create an instance bound to its path. */
+  async publishWorkspace(path: string, preset?: string): Promise<OpResult> {
+    const existing = this.store.list().find((record) => record.cwd === path)
+    if (existing !== undefined) {
+      if (!existing.enabled) await this.setEnabled(existing.id, true)
+      return { ok: true, message: `workspace ${path} already published as ${existing.id}` }
+    }
+    const title = path.replace(/\/$/, '').split('/').pop() ?? 'workspace'
+    return this.add({
+      name: title,
+      description: '',
+      version: '1.0.0',
+      cwd: path,
+      ...(preset !== undefined ? { preset } : {}),
+    })
+  }
+
+  /** Workspace registry view merged with publish state and manifest presence. */
+  listWorkspaces(): readonly {
+    readonly id: string
+    readonly path: string
+    readonly title: string
+    readonly hasManifest: boolean
+    readonly instanceId?: string
+    readonly enabled?: boolean
+    readonly preset?: string
+    readonly authTokenEnv?: string
+  }[] {
+    const registry = this.host.workspaceRegistry
+    if (registry === undefined) return []
+    let workspaces: readonly { readonly id: string; readonly path: string; readonly title: string }[]
+    try {
+      workspaces = registry.list()
+    } catch {
+      return []
+    }
+    return workspaces.map((workspace) => {
+      const instance = this.store.list().find((record) => record.cwd === workspace.path)
+      return {
+        id: workspace.id,
+        path: workspace.path,
+        title: workspace.title,
+        hasManifest: existsSync(join(workspace.path, '.dsh', 'a2a.yml')),
+        ...(instance !== undefined ? { instanceId: instance.id, enabled: instance.enabled, ...(instance.preset !== undefined ? { preset: instance.preset } : {}), ...(instance.authTokenEnv !== undefined ? { authTokenEnv: instance.authTokenEnv } : {}) } : {}),
+      }
+    })
   }
 
   /** Dispose every instance. */

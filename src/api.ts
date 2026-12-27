@@ -21,6 +21,9 @@ export type ApiAction =
   | { readonly action: 'inbound.create'; readonly name: string; readonly description: string; readonly version: string; readonly endpointPath?: string; readonly preset?: string; readonly cwd?: string; readonly authTokenEnv?: string; readonly trace?: boolean; readonly enabled?: boolean }
   | { readonly action: 'inbound.remove' | 'inbound.enable' | 'inbound.disable' | 'inbound.update'; readonly id: string; readonly name?: string; readonly description?: string; readonly version?: string; readonly endpointPath?: string; readonly preset?: string; readonly cwd?: string; readonly authTokenEnv?: string; readonly trace?: boolean }
   | { readonly action: 'inbound.setAuth'; readonly id: string; readonly token?: string }
+  | { readonly action: 'workspace.publish'; readonly path: string; readonly preset?: string }
+  | { readonly action: 'workspace.unpublish'; readonly id: string }
+  | { readonly action: 'workspace.rescan' }
   | { readonly action: 'inbound.sendTest'; readonly id: string; readonly text: string; readonly contextId?: string; readonly skill?: string }
   | { readonly action: 'outbound.create'; readonly name: string; readonly agentCardUrl: string; readonly bearerTokenEnv?: string; readonly preset?: string; readonly enabled?: boolean; readonly timeoutMs?: number; readonly disabledSkills?: readonly string[]; readonly skillOverrides?: Readonly<Record<string, { readonly name?: string; readonly description?: string }>> }
   | { readonly action: 'outbound.remove' | 'outbound.enable' | 'outbound.disable' | 'outbound.refresh'; readonly id: string }
@@ -107,6 +110,10 @@ export async function handleApiRequest(
   }
   if (req.method === 'GET' && path === '/a2a/api/presets') {
     json(res, 200, await impl.presets())
+    return
+  }
+  if (req.method === 'GET' && path === '/a2a/api/workspaces') {
+    json(res, 200, impl.listWorkspaces())
     return
   }
   if (req.method === 'GET' && path === '/a2a/api/card') {
@@ -228,6 +235,12 @@ async function dispatch(payload: ApiAction, impl: A2AServiceImpl): Promise<{ rea
       })
     case 'inbound.setAuth':
       return impl.setInboundAuth(payload.id, payload.token !== undefined && payload.token.length > 0 ? payload.token : undefined)
+    case 'workspace.publish':
+      return impl.publishWorkspace(payload.path, payload.preset)
+    case 'workspace.unpublish':
+      return impl.unpublishWorkspace(payload.id)
+    case 'workspace.rescan':
+      return impl.rescanWorkspaces()
     case 'inbound.sendTest':
       return {
         ok: true,

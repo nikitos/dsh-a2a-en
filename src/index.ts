@@ -34,6 +34,7 @@ import type { SubagentsLike } from './server/exec/subagent.ts'
 import { handleApiRequest } from './api.ts'
 import { createUpdateChecker } from './update.ts'
 import { A2AService, type A2AServiceImpl, type InboundCreateInput, type InboundServerView, type OutboundCreateInput, type OpResult, type PresetView, type SkillView, type TaskListPage, type TaskListQuery } from './service.ts'
+import type { WorkspaceListLike } from './servers/inbound-manager.ts'
 import { buildA2aCommand } from './commands.ts'
 import { InboundServerManager, DomainInboundStore, resolveAuthToken, type InboundManagerHost, type WebServerLike as InboundWebServerLike } from './servers/inbound-manager.ts'
 import { OutboundServerManager, DomainOutboundStore, type OutboundManagerHost, type OutboundServerView } from './servers/outbound-manager.ts'
@@ -105,6 +106,7 @@ export function apply(ctx: Context, config: A2AConfig) {
       const credentials = probeService(ctx, 'credentials', 'resolve') as CredentialsLike | undefined
       const subagents = probeService(ctx, 'subagents', 'start') as SubagentsLike | undefined
       const attachments = probeService(ctx, 'attachments', 'admitPromptContent') as AttachmentsLike | undefined
+      const workspaceRegistry = probeService(ctx, 'workspaceRegistry', 'list') as WorkspaceListLike | undefined
       const metrics = new A2aMetrics()
       const commandsRef = probeService(ctx, 'commands', 'register') as
         | { register(def: { name: string; description: string; handler(...args: unknown[]): unknown }): () => void }
@@ -124,6 +126,7 @@ export function apply(ctx: Context, config: A2AConfig) {
         ...(credentials !== undefined ? { credentials } : {}),
         ...(subagents !== undefined ? { subagents } : {}),
         ...(attachments !== undefined ? { attachments } : {}),
+        ...(workspaceRegistry !== undefined ? { workspaceRegistry } : {}),
         metrics,
         taskTimeoutMs: config.inboundTimeoutMs,
         requestsPerMinute: config.requestsPerMinute,
@@ -308,6 +311,27 @@ function makeFacade(host: FacadeHost): A2AServiceImpl {
       const result = await host.inboundManager.remove(id)
       audit('inbound.remove', result.message, id)
       return result
+    },
+    listWorkspaces(): unknown[] {
+      return host.inboundManager.listWorkspaces() as unknown[]
+    },
+    async publishWorkspace(path: string, preset?: string): Promise<OpResult> {
+      const result = await host.inboundManager.publishWorkspace(path, preset)
+      audit('workspace.publish', result.message)
+      return result
+    },
+    async unpublishWorkspace(id: string): Promise<OpResult> {
+      const result = await host.inboundManager.remove(id)
+      audit('workspace.unpublish', result.message, id)
+      return result
+    },
+    async rescanWorkspaces(): Promise<OpResult> {
+      try {
+        await host.inboundManager.syncWorkspaces()
+        return { ok: true, message: 'workspaces rescanned' }
+      } catch (err) {
+        return { ok: false, message: `workspace rescan failed: ${String((err as Error).message)}` }
+      }
     },
     async setInboundServerEnabled(id: string, enabled: boolean): Promise<OpResult> {
       const result = host.inboundManager.setEnabled(id, enabled)

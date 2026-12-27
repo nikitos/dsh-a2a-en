@@ -204,6 +204,23 @@ async function fetchPresets(): Promise<PresetView[]> {
   return (await res.json()) as PresetView[]
 }
 
+export interface WorkspaceView {
+  readonly id: string
+  readonly path: string
+  readonly title: string
+  readonly hasManifest: boolean
+  readonly instanceId?: string
+  readonly enabled?: boolean
+  readonly preset?: string
+  readonly authTokenEnv?: string
+}
+
+async function fetchWorkspaces(): Promise<WorkspaceView[]> {
+  const res = await fetch('/a2a/api/workspaces', { headers: { accept: 'application/json' } })
+  if (!res.ok) return []
+  return (await res.json()) as WorkspaceView[]
+}
+
 async function fetchUpdate(force = false): Promise<UpdateInfo> {
   const res = await fetch(`/a2a/api/update${force ? '?refresh=1' : ''}`, { headers: { accept: 'application/json' } })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -242,7 +259,10 @@ export function A2aSection(_props: SectionProps): ReactElement {
   const [update, setUpdate] = useState<UpdateInfo | undefined>(undefined)
   const [updateBusy, setUpdateBusy] = useState(false)
   const [updateError, setUpdateError] = useState<string | undefined>(undefined)
-  const [tab, setTab] = useState<'inbound' | 'outbound' | 'activity'>('inbound')
+  const [tab, setTab] = useState<'inbound' | 'outbound' | 'workspaces' | 'activity'>('inbound')
+  const [workspaces, setWorkspaces] = useState<readonly WorkspaceView[]>([])
+  const [wsPreset, setWsPreset] = useState<Record<string, string>>({})
+  const [wsToken, setWsToken] = useState<Record<string, string>>({})
   const [taskFilter, setTaskFilter] = useState('')
   const [taskLimit, setTaskLimit] = useState(50)
   const [selectedTask, setSelectedTask] = useState<unknown>(undefined)
@@ -282,13 +302,15 @@ export function A2aSection(_props: SectionProps): ReactElement {
     let alive = true
     const tick = async (): Promise<void> => {
       try {
-        const [next, presetRows] = await Promise.all([
+        const [next, presetRows, wsRows] = await Promise.all([
           fetchSnapshot({ taskLimit, ...(taskFilter !== '' ? { taskState: taskFilter } : {}) }),
           fetchPresets(),
+          fetchWorkspaces(),
         ])
         if (alive) {
           setSnap(next)
           setPresets(presetRows)
+          setWorkspaces(wsRows)
           // Default an unset preset picker to the deployment default (if any).
           const def = presetRows.find((p) => p.isDefault)?.id
           setInPreset((current) => current === '' && def !== undefined ? def : current)
@@ -604,6 +626,7 @@ export function A2aSection(_props: SectionProps): ReactElement {
       createElement('div', { className: 'dsh-a2a-tabs' },
         createElement('button', { className: 'dsh-a2a-tab', 'data-active': String(tab === 'inbound'), onClick: () => setTab('inbound') }, `Inbound Servers (${inbounds.length})`),
         createElement('button', { className: 'dsh-a2a-tab', 'data-active': String(tab === 'outbound'), onClick: () => setTab('outbound') }, `Outbound Servers (${outbounds.length})`),
+        createElement('button', { className: 'dsh-a2a-tab', 'data-active': String(tab === 'workspaces'), onClick: () => setTab('workspaces') }, `Workspaces (${workspaces.length})`),
         createElement('button', { className: 'dsh-a2a-tab', 'data-active': String(tab === 'activity'), onClick: () => setTab('activity') }, `Connections & Tasks (${peers.length} connections · ${sessions.length} sessions)`),
       ),
 
@@ -793,8 +816,44 @@ export function A2aSection(_props: SectionProps): ReactElement {
           )
         : null,
 
-      // ══ tab: activity (inbound peers + tasks) ═════════════════════════
-      tab === 'activity'
+      // ══ tab: workspaces (publish a workspace as an A2A agent) ═══════
+      tab === 'workspaces'
+        ? createElement('div', { className: 'dsh-a2a-stack' },
+            createElement('div', { className: 'dsh-a2a-crew' },
+              h('Workspaces', workspaces.length),
+              createElement('div', { className: 'dsh-a2a-btn-row' },
+                createElement('button', { className: 'dsh-a2a-btn', type: 'button', disabled: busy, onClick: () => { void control({ action: 'workspace.rescan' }) } }, 'Rescan manifests'),
+              ),
+              createElement('div', { className: 'dsh-a2a-hint' }, 'Publishing creates an inbound server bound to the workspace path. A .dsh/a2a.yml manifest in the workspace overrides these settings (name, description, preset, skills, token env).'),
+            ),
+            workspaces.length === 0
+              ? empty('No workspaces yet. Workspaces appear here once sessions are opened in a directory.')
+              : createElement('div', { className: 'dsh-a2a-card-list' },
+                  ...workspaces.map((w) =>
+                    createElement('div', { className: 'dsh-a2a-card', key: w.id },
+                      createElement('div', { className: 'dsh-a2a-card-head' },
+                        createElement('span', { 'data-state': w.enabled ? 'connected' : undefined, className: 'dsh-a2a-dot' }),
+                        createElement('span', { className: 'dsh-a2a-card-name' }, w.title),
+                        w.hasManifest ? createElement('span', { className: 'dsh-a2a-badge' }, '.dsh/a2a.yml') : null,
+                        createElement('span', { className: 'dsh-a2a-badge dsh-a2a-mono' }, w.path),
+                      ),
+                      createElement('div', { className: 'dsh-a2a-form' },
+                        createElement('select', { className: 'dsh-a2a-select', value: wsPreset[w.id] ?? w.preset ?? '', onChange: (e: { target: { value: string } }) => { setWsPreset((current) => ({ ...current, [w.id]: e.target.value })); if (w.instanceId !== undefined) void control({ action: 'inbound.update', id: w.instanceId, preset: e.target.value }) } },
+                          ...presets.map((p) => createElement('option', { value: p.id, key: p.id, title: p.description ?? p.id }, p.name ?? p.id)),
+                        ),
+                        createElement('input', { className: 'dsh-a2a-input', type: 'password', value: wsToken[w.id] ?? '', placeholder: w.authTokenEnv ? `Bearer Token (${w.authTokenEnv})` : 'Bearer Token', onChange: (e: { target: { value: string } }) => setWsToken((current) => ({ ...current, [w.id]: e.target.value })) }),
+                        w.instanceId !== undefined
+                          ? createElement('button', { className: 'dsh-a2a-btn', type: 'button', disabled: busy || (wsToken[w.id] ?? '').trim() === '', onClick: () => { void control({ action: 'inbound.setAuth', id: w.instanceId, token: (wsToken[w.id] ?? '').trim() }) } }, 'Set token')
+                          : null,
+                        w.instanceId !== undefined
+                          ? createElement('button', { className: 'dsh-a2a-btn', type: 'button', disabled: busy, onClick: () => { void control({ action: 'workspace.unpublish', id: w.instanceId }) } }, 'Unpublish')
+                          : createElement('button', { className: 'dsh-a2a-btn dsh-a2a-btn-primary', type: 'button', disabled: busy, onClick: () => { void control({ action: 'workspace.publish', path: w.path, ...(wsPreset[w.id] ? { preset: wsPreset[w.id] } : {}) }) } }, 'Publish'),
+                      ),
+                    ),
+                  ),
+            ),
+            )
+        : tab === 'activity'
         ? createElement('div', { className: 'dsh-a2a-stack' },
             createElement('div', { className: 'dsh-a2a-crew' },
               h('Metrics'),

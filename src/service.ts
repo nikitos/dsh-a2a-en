@@ -130,6 +130,14 @@ export interface A2AServiceImpl {
   listInboundServers(): InboundServerView[]
   createInboundServer(input: InboundCreateInput): Promise<OpResult>
   removeInboundServer(id: string): Promise<OpResult>
+  /** Workspace registry view merged with publish state (manifest sync). */
+  listWorkspaces(): unknown[]
+  /** Publish a workspace (create an inbound instance bound to its path). */
+  publishWorkspace(path: string, preset?: string): Promise<OpResult>
+  /** Unpublish a workspace instance by id. */
+  unpublishWorkspace(id: string): Promise<OpResult>
+  /** Re-sync workspaces from `.dsh/a2a.yml` manifests (file overrides settings). */
+  rescanWorkspaces(): Promise<OpResult>
   setInboundServerEnabled(id: string, enabled: boolean): Promise<OpResult>
   updateInboundServer(id: string, patch: { name?: string; description?: string; version?: string; endpointPath?: string; preset?: string; cwd?: string; authTokenEnv?: string; trace?: boolean }): Promise<OpResult>
   /** Set (or clear, when token is undefined) an inbound instance's bearer token. */
@@ -201,6 +209,22 @@ export class A2AService extends Service {
 
   async removeInboundServer(id: string): Promise<OpResult> {
     return this.impl.removeInboundServer(id)
+  }
+
+  listWorkspaces(): unknown[] {
+    return this.impl.listWorkspaces()
+  }
+
+  async publishWorkspace(path: string, preset?: string): Promise<OpResult> {
+    return this.impl.publishWorkspace(path, preset)
+  }
+
+  async unpublishWorkspace(id: string): Promise<OpResult> {
+    return this.impl.unpublishWorkspace(id)
+  }
+
+  async rescanWorkspaces(): Promise<OpResult> {
+    return this.impl.rescanWorkspaces()
   }
 
   async setInboundServerEnabled(id: string, enabled: boolean): Promise<OpResult> {
