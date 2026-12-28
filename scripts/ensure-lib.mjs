@@ -2,7 +2,7 @@
 /**
  * Guarantee that a packed or git-installed copy carries the build artifacts.
  *
- * `lib/` is gitignored, but `package.json` points `main`/`exports` at
+ * `lib/` is committed, so a git install carries the artifacts; `package.json` points `main`/`exports` at
  * `lib/index.js` and `lib/client.js`. A publish from a source checkout that
  * never ran the build, or an install from the git URL, therefore resolves to
  * files that do not exist. npm/pnpm run `prepare` on git installs and `prepack`
@@ -31,6 +31,13 @@ function newestMtime(dir) {
 }
 
 const missing = artifacts.filter((path) => !existsSync(path))
+// Git installs carry committed lib/ artifacts but no sibling harness checkout,
+// so a rebuild would only fail on the missing tsconfig references (TS5083).
+// When the artifacts are present and no harness is available, use them as-is.
+if (missing.length === 0 && !existsSync(join(root, '..', 'deepseek-harness'))) {
+  console.log('[ensure-lib] lib/ present and no sibling harness checkout; using committed artifacts')
+  process.exit(0)
+}
 const sourceMtime = newestMtime(join(root, 'src'))
 const artifactMtime = missing.length === 0 ? Math.min(...artifacts.map((path) => statSync(path).mtimeMs)) : 0
 
